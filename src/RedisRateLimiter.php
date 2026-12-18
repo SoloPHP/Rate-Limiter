@@ -69,8 +69,8 @@ final readonly class RedisRateLimiter implements RateLimiter
         $accepted = $id !== '';
         if (
             !is_string($id) || ($accepted && !preg_match('/^[0-9a-f]{32}$/D', $id))
-            || !is_int($used) || $used < 1 || $used > Arguments::MAX_VALUE
-            || !is_int($resetIn) || $resetIn < 1 || $resetIn > Arguments::MAX_VALUE
+            || !is_int($used) || !Arguments::inRange($used)
+            || !is_int($resetIn) || !Arguments::inRange($resetIn)
             || ($accepted ? $used > $limit : $used < $limit)
         ) {
             throw new RateLimiterException('Invalid values from the rate limit script');

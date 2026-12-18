@@ -80,7 +80,7 @@ final class InMemoryRateLimiter implements RateLimiter
     }
 
     /**
-     * Remove expired windows and return the number removed. take() and giveBack() also sweep periodically.
+     * Remove expired windows and return the number removed. take() and refunds also sweep periodically.
      */
     public function purgeExpired(): int
     {

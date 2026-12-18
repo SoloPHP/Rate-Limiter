@@ -164,15 +164,18 @@ abstract class RateLimiterContract extends TestCase
         $this->assertLessThanOrEqual(10, $resetIn);
     }
 
-    public function testGivingBackToNoWindowOpensNone(): void
+    public function testGivingBackAfterClearDoesNotReopenTheWindow(): void
     {
         $limiter = $this->limiter();
         $hit = $limiter->take('k', 1, 60);
         $limiter->clear('k');
         $this->assertFalse($hit->giveBack());
 
-        $this->assertSame(1, $limiter->take('k', 1, 60)->used);
-        $this->assertFalse($limiter->take('k', 1, 60)->accepted);
+        $next = $limiter->take('k', 1, 30);
+        $this->assertTrue($next->accepted);
+        $this->assertSame(1, $next->used);
+        $this->assertSame(30, $next->resetIn);
+        $this->assertFalse($limiter->take('k', 1, 30)->accepted);
     }
 
     public function testClearClosesTheWindow(): void
