@@ -2,7 +2,7 @@ FROM php:8.3-cli
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends unzip \
-    && pecl install redis-6.1.0 \
+    && pecl install redis-6.3.0 \
     && docker-php-ext-enable redis \
     && rm -rf /var/lib/apt/lists/* /tmp/pear
 

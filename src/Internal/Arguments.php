@@ -8,7 +8,7 @@ namespace Solo\RateLimiter\Internal;
 final class Arguments
 {
     // Keep both backends within the same portable, exactly representable integer range.
-    private const int MAX_VALUE = 2_147_483_647;
+    public const int MAX_VALUE = 2_147_483_647;
 
     public static function validate(int $limit, int $windowSeconds): void
     {

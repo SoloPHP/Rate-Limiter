@@ -23,65 +23,78 @@ final readonly class RedisRateLimiter implements RateLimiter
     {
         Arguments::validate($limit, $windowSeconds);
 
-        $reply = $this->evaluate(RedisScripts::TAKE, $key, [$limit, $windowSeconds, $renew ? 1 : 0]);
-        if (
-            !array_is_list($reply)
-            || count($reply) !== 3
-            || ($reply[0] !== 0 && $reply[0] !== 1)
-            || !is_int($reply[1]) || $reply[1] < 1
-            || !is_int($reply[2]) || $reply[2] < 1
-        ) {
-            throw new RateLimiterException("Unexpected reply from the rate limit script for key \"{$key}\"");
-        }
+        $reply = $this->execute(
+            'take',
+            $key,
+            fn (string $k) => $this->redis->eval(
+                RedisScripts::TAKE,
+                [$k, $limit, $windowSeconds, (int) $renew, bin2hex(random_bytes(16))],
+                1,
+            ),
+        );
 
-        return new RateLimitResult($reply[0] === 1, $reply[1], $reply[2]);
+        return $this->result($key, $reply, $limit);
     }
 
-    #[\Override]
-    public function giveBack(string $key): void
+    private function refund(string $key, string $id): bool
     {
-        if ($this->evaluate(RedisScripts::GIVE_BACK, $key, []) !== []) {
-            throw new RateLimiterException("Unexpected reply from the refund script for key \"{$key}\"");
+        $reply = $this->execute(
+            'giveBack',
+            $key,
+            fn (string $k) => $this->redis->eval(RedisScripts::GIVE_BACK, [$k, $id], 1),
+        );
+        if ($reply !== 0 && $reply !== 1) {
+            throw new RateLimiterException('Unexpected reply from the refund script');
         }
+
+        return $reply === 1;
     }
 
     #[\Override]
     public function clear(string $key): void
     {
-        if ($this->evaluate(RedisScripts::CLEAR, $key, []) !== []) {
-            throw new RateLimiterException("Unexpected reply from the clear script for key \"{$key}\"");
+        $deleted = $this->execute('clear', $key, $this->redis->del(...));
+        if ($deleted !== 0 && $deleted !== 1) {
+            throw new RateLimiterException('Unexpected reply from Redis DEL');
         }
     }
 
-    /**
-     * @param list<int> $args
-     * @return array<mixed>
-     */
-    private function evaluate(string $script, string $key, array $args): array
+    private function result(string $key, mixed $reply, int $limit): RateLimitResult
+    {
+        if (!is_array($reply) || !array_is_list($reply) || count($reply) !== 3) {
+            throw new RateLimiterException('Unexpected reply from the rate limit script');
+        }
+
+        [$id, $used, $resetIn] = $reply;
+        $accepted = $id !== '';
+        if (
+            !is_string($id) || ($accepted && !preg_match('/^[0-9a-f]{32}$/D', $id))
+            || !is_int($used) || $used < 1 || $used > Arguments::MAX_VALUE
+            || !is_int($resetIn) || $resetIn < 1 || $resetIn > Arguments::MAX_VALUE
+            || ($accepted ? $used > $limit : $used < $limit)
+        ) {
+            throw new RateLimiterException('Invalid values from the rate limit script');
+        }
+
+        return new RateLimitResult($accepted, $used, $resetIn, $accepted ? fn () => $this->refund($key, $id) : null);
+    }
+
+    /** @param \Closure(string): mixed $command */
+    private function execute(string $operation, string $key, \Closure $command): mixed
     {
         try {
-            $this->assertAtomic();
-            $reply = $this->redis->eval($script, [$this->prefix . $key, ...$args], 1);
+            if ($this->redis->getMode() !== \Redis::ATOMIC) {
+                throw new RateLimiterException('The Redis connection must not be in a transaction or pipeline');
+            }
+            $reply = $command($this->prefix . $key);
+            if ($reply === false) {
+                $error = $this->redis->getLastError() ?? 'no error reported';
+                throw new RateLimiterException("Redis failed during {$operation}: {$error}");
+            }
+
+            return $reply;
         } catch (\RedisException $e) {
-            throw new RateLimiterException(
-                "Redis failed to run the rate limit script for key \"{$key}\": {$e->getMessage()}",
-                0,
-                $e,
-            );
-        }
-
-        if (!is_array($reply)) {
-            $error = $this->redis->getLastError() ?? 'no error reported';
-            throw new RateLimiterException("The rate limit script failed for key \"{$key}\": {$error}");
-        }
-
-        return $reply;
-    }
-
-    private function assertAtomic(): void
-    {
-        if ($this->redis->getMode() !== \Redis::ATOMIC) {
-            throw new RateLimiterException('The Redis connection must not be in a transaction or pipeline');
+            throw new RateLimiterException("Redis failed during {$operation}: {$e->getMessage()}", 0, $e);
         }
     }
 }

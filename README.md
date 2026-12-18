@@ -11,7 +11,7 @@ Atomic per-key rate limits for PHP: fixed or renewable windows in Redis, with an
 - **Atomic on Redis** — the check and the count are one Lua script, so when one hit is left, only one of the requests arriving at once gets it. A read followed by a separate write would let every request that read the same count through.
 - **A refusal changes nothing** — a refused take neither counts nor moves the window, so hammering a locked key does not extend its lock.
 - **Fixed or renewable windows** — a window closes a set time after its first hit or, with `renew: true`, a set time after the last hit taken, which suits a lockout that lasts from the last failure.
-- **Give back** — take the hit before expensive work and return it when the outcome turns out free, so a request still running holds its place.
+- **One refund per hit** — take a hit before expensive work and call `$result->giveBack()` if the outcome is free. A late refund cannot release a hit in a new window.
 - **Ready for `Retry-After`** — `resetIn` is rounded up and is at least `1` while the window is open.
 - **Failures are loud** — Redis errors, damaged counters and unexpected replies raise `RateLimiterException`, and the caller decides whether requests go through while the store is down.
 - **In-memory twin** — `InMemoryRateLimiter` passes the same contract tests as the Redis limiter and takes a PSR-20 clock, so tests can move time.
@@ -22,7 +22,7 @@ Atomic per-key rate limits for PHP: fixed or renewable windows in Redis, with an
 composer require solophp/rate-limiter
 ```
 
-Requires PHP 8.3+. For Redis, enable the `redis` PHP extension and pass a connected `Redis` client in its normal, immediate execution mode. The integration suite uses Redis 7.4.
+Requires PHP 8.3+. For Redis, use Redis 6.0+ with `SET KEEPTTL`, enable the `redis` PHP extension and pass a connected `Redis` client in its normal, immediate execution mode. See [Upgrading from 1.x](#upgrading-from-1x) before switching a shared Redis prefix.
 
 ## Limit an API request
 
@@ -73,41 +73,52 @@ $limiter->clear($key);
 Take the hit before the work, so requests running at the same time cannot all pass the check, and give it back when the outcome turns out free. A password-reset endpoint, for example, can spend its budget on emails sent rather than on forms rejected for a typo.
 
 ```php
-if (!$limiter->take($key, limit: 10, windowSeconds: 3600)->accepted) {
-    throw new TooManyAttempts();
+$hit = $limiter->take($key, limit: 10, windowSeconds: 3600);
+if (!$hit->accepted) {
+    throw new TooManyAttempts(retryAfter: $hit->resetIn);
 }
 
 try {
     $response = $handler->handle($request);
 } catch (Throwable $e) {
-    $limiter->giveBack($key);
+    $hit->giveBack();
     throw $e;
 }
 
 if ($response->getStatusCode() >= 400) {
-    $limiter->giveBack($key);
+    $hit->giveBack();
 }
 ```
 
-Give back at most once per take, while its window is still open. The `giveBack()` notes below explain why.
+The first refund releases one hit if the original window is still open. Renewal keeps the same window. Expiry and `clear()` invalidate all its refunds, even if another request immediately reuses the key. Discarding the result leaves the hit charged.
 
 ## API
 
 | Method | Behavior |
 |---|---|
 | `take(string $key, int $limit, int $windowSeconds, bool $renew = false): RateLimitResult` | Compares the current count to the supplied limit. The duration applies when a window opens or an accepted hit renews it. |
-| `giveBack(string $key): void` | Decrements the count in the currently open window, down to zero. Keeps its original expiry. A missing or expired key is ignored. |
 | `clear(string $key): void` | Deletes the current window. The next accepted hit opens a fresh one. |
+| `RateLimitResult::giveBack(): bool` | Returns `true` when it releases this hit without changing expiry. Returns `false` for a refusal, a repeated call or a closed window. |
 
 `$limit` and `$windowSeconds` each accept integers from `1` to `2_147_483_647`. Both implementations throw `InvalidArgumentException` for values outside this range, before changing the window.
 
-`giveBack()` identifies a window by key. Use it once for a hit while its original window is still active. If a slow job calls it after the key expires or is cleared and reused, it can refund another request's hit. Repeated refunds have the same risk.
+The read-only fields `accepted`, `used` and `resetIn` describe the original decision. A refund leaves them unchanged. The result holds a one-shot callback to its limiter. Keep it within the current request and process. Do not clone, serialize or queue it. A store failure during a refund raises `RateLimiterException` and consumes the callback, since the server may already have applied the change.
+
+## Upgrading from 1.x
+
+Replace `$limiter->giveBack($key)` with `$hit->giveBack()`, where `$hit` is the result of the corresponding `take()`. The signatures of `take()` and `clear()` are unchanged. Custom implementations can pass a fourth argument to `RateLimitResult`, a closure that releases one hit only if the original window is still active.
+
+Upgrade all processes that share a Redis prefix together. Version 2 reads integer counters from 1.x and upgrades each one on the next accepted hit, preserving its count and expiry under the usual window rules. Version 1 cannot read the new format. If both versions must run concurrently, a separate prefix gives each version an independent budget.
 
 ## Storage and failures
 
-`RedisRateLimiter` stores one expiring integer counter at `$prefix . $key`. Use a dedicated prefix for these counters. `take()`, `giveBack()` and `clear()` each run one Lua script. Use a connection outside `MULTI` and pipelines so each operation gets an immediate reply.
+`RedisRateLimiter` stores one expiring string at `$prefix . $key`. It contains a random 128-bit window ID and the count. Storage per key stays constant regardless of the number of hits. If the client sets `Redis::OPT_PREFIX`, phpredis prepends it to that name. Use a dedicated prefix for these counters.
 
-A Redis command failure, malformed counter or unexpected reply raises `Solo\RateLimiter\Exception\RateLimiterException`. If phpredis throws `RedisException`, it is available via `getPrevious()`. The caller decides how its endpoint handles a store outage.
+Each operation makes at most one round trip. `take()` and a live refund each run one atomic Lua script. `clear()` sends `DEL` directly. Use a connection outside `MULTI` and pipelines so each operation gets an immediate reply.
+
+If an existing counter has lost its expiry, an accepted hit restores it using `$windowSeconds`. A refusal or refund cannot restore it and raises `Solo\RateLimiter\Exception\RateLimiterException`. A malformed counter or a remaining lifetime above `2_147_483_647` seconds raises the same exception before the script changes the key.
+
+Redis command failures and unexpected replies also raise `RateLimiterException`. If phpredis throws `RedisException`, it is available via `getPrevious()`. The caller decides how its endpoint handles a store outage.
 
 `InMemoryRateLimiter` keeps state per instance and periodically releases expired keys. A long-running worker can call `purgeExpired()` to release them immediately and get the number removed. Inject a PSR-20 clock to control expiry in tests.
 

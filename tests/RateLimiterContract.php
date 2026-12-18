@@ -84,30 +84,80 @@ abstract class RateLimiterContract extends TestCase
     public function testAHitGivenBackCanBeTakenAgain(): void
     {
         $limiter = $this->limiter();
-        $limiter->take('k', 1, 60);
-        $limiter->giveBack('k');
+        $hit = $limiter->take('k', 1, 60);
+        $this->assertTrue($hit->giveBack());
+        $this->assertSame(1, $hit->used);
 
         $this->assertTrue($limiter->take('k', 1, 60)->accepted);
         $this->assertFalse($limiter->take('k', 1, 60)->accepted);
     }
 
-    public function testGivingBackNeverGoesBelowZero(): void
+    public function testDuplicateRefundCannotReleaseAnotherHit(): void
+    {
+        $limiter = $this->limiter();
+        $hit = $limiter->take('k', 1, 60);
+        $this->assertTrue($hit->giveBack());
+        $this->assertFalse($hit->giveBack());
+
+        $this->assertSame(1, $limiter->take('k', 1, 60)->used);
+        $this->assertFalse($hit->giveBack());
+        $this->assertFalse($limiter->take('k', 1, 60)->accepted);
+    }
+
+    public function testARefusalCannotReleaseAnAcceptedHit(): void
     {
         $limiter = $this->limiter();
         $limiter->take('k', 1, 60);
-        $limiter->giveBack('k');
-        $limiter->giveBack('k');
-
-        $this->assertSame(1, $limiter->take('k', 1, 60)->used);
+        $this->assertFalse($limiter->take('k', 1, 60)->giveBack());
         $this->assertFalse($limiter->take('k', 1, 60)->accepted);
+    }
+
+    public function testAnExpiredHitCannotReleaseTheFirstHitInANewWindow(): void
+    {
+        $limiter = $this->limiter();
+        $old = $limiter->take('k', 1, 60);
+        $this->elapse('k', 60);
+        $this->assertTrue($limiter->take('k', 1, 60)->accepted);
+
+        $this->assertFalse($old->giveBack());
+        $this->assertFalse($limiter->take('k', 1, 60)->accepted);
+    }
+
+    public function testClearAndImmediateReuseInvalidateEarlierRefunds(): void
+    {
+        $limiter = $this->limiter();
+        $old = $limiter->take('k', 1, 60);
+        $limiter->clear('k');
+        $new = $limiter->take('k', 1, 60);
+
+        $this->assertFalse($old->giveBack());
+        $this->assertFalse($limiter->take('k', 1, 60)->accepted);
+        $this->assertTrue($new->giveBack());
+    }
+
+    public function testHitsCanBeRefundedOutOfOrderAfterRenewal(): void
+    {
+        $limiter = $this->limiter();
+        $first = $limiter->take('k', 3, 60);
+        $second = $limiter->take('k', 3, 120, renew: true);
+        $this->elapse('k', 70);
+
+        $this->assertTrue($first->giveBack());
+        $this->assertFalse($first->giveBack());
+        $remaining = $limiter->take('k', 1, 60);
+        $this->assertFalse($remaining->accepted);
+        $this->assertSame(1, $remaining->used);
+        $this->assertSame(50, $remaining->resetIn);
+        $this->assertTrue($second->giveBack());
+        $this->assertTrue($limiter->take('k', 1, 60)->accepted);
     }
 
     public function testGivingBackKeepsTheClose(): void
     {
         $limiter = $this->limiter();
-        $limiter->take('k', 2, 60);
+        $hit = $limiter->take('k', 2, 60);
         $this->elapse('k', 50);
-        $limiter->giveBack('k');
+        $this->assertTrue($hit->giveBack());
 
         $resetIn = $limiter->take('k', 2, 60)->resetIn;
         $this->assertGreaterThanOrEqual(1, $resetIn);
@@ -117,7 +167,9 @@ abstract class RateLimiterContract extends TestCase
     public function testGivingBackToNoWindowOpensNone(): void
     {
         $limiter = $this->limiter();
-        $limiter->giveBack('k');
+        $hit = $limiter->take('k', 1, 60);
+        $limiter->clear('k');
+        $this->assertFalse($hit->giveBack());
 
         $this->assertSame(1, $limiter->take('k', 1, 60)->used);
         $this->assertFalse($limiter->take('k', 1, 60)->accepted);
@@ -151,9 +203,9 @@ abstract class RateLimiterContract extends TestCase
     public function testGivingBackToAnExpiredWindowOpensNone(): void
     {
         $limiter = $this->limiter();
-        $limiter->take('k', 1, 60);
+        $hit = $limiter->take('k', 1, 60);
         $this->elapse('k', 60);
-        $limiter->giveBack('k');
+        $this->assertFalse($hit->giveBack());
 
         $result = $limiter->take('k', 1, 30);
         $this->assertTrue($result->accepted);
@@ -194,10 +246,16 @@ abstract class RateLimiterContract extends TestCase
 
     public function testTheLargestSupportedArgumentsAreAccepted(): void
     {
-        $result = $this->limiter()->take('k', 2_147_483_647, 2_147_483_647);
+        $limiter = $this->limiter();
+        $result = $limiter->take('k', 2_147_483_647, 2_147_483_647);
         $this->assertTrue($result->accepted);
         $this->assertSame(1, $result->used);
         $this->assertSame(2_147_483_647, $result->resetIn);
+
+        $this->elapse('k', 1);
+        $refused = $limiter->take('k', 1, 60);
+        $this->assertFalse($refused->accepted);
+        $this->assertSame(2_147_483_646, $refused->resetIn);
     }
 
     #[DataProvider('invalidArguments')]

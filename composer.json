@@ -38,7 +38,7 @@
   "require-dev": {
     "phpstan/phpstan": "^2.0",
     "phpunit/phpunit": "^12.0",
-    "squizlabs/php_codesniffer": "^3.13"
+    "squizlabs/php_codesniffer": "^4.0"
   },
   "suggest": {
     "ext-redis": "For RedisRateLimiter, the limiter every process shares"

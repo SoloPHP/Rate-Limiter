@@ -7,6 +7,7 @@ namespace Solo\RateLimiter;
 use Psr\Clock\ClockInterface;
 use Solo\RateLimiter\Internal\Arguments;
 use Solo\RateLimiter\Internal\SystemClock;
+use Solo\RateLimiter\Internal\Window;
 
 /**
  * Windows in this object's memory, for tests and single-process tools. The contract is the one
@@ -16,7 +17,7 @@ final class InMemoryRateLimiter implements RateLimiter
 {
     private const int MIN_PURGE_INTERVAL = 100;
 
-    /** @var array<string, array{used: int, closesAt: \DateTimeImmutable}> */
+    /** @var array<string, Window> */
     private array $windows = [];
 
     private int $operationsUntilPurge = self::MIN_PURGE_INTERVAL;
@@ -28,6 +29,13 @@ final class InMemoryRateLimiter implements RateLimiter
         $this->clock = $clock ?? new SystemClock();
     }
 
+    public function __clone(): void
+    {
+        foreach ($this->windows as $key => $window) {
+            $this->windows[$key] = clone $window;
+        }
+    }
+
     #[\Override]
     public function take(string $key, int $limit, int $windowSeconds, bool $renew = false): RateLimitResult
     {
@@ -36,27 +44,33 @@ final class InMemoryRateLimiter implements RateLimiter
         $now = $this->clock->now();
         $window = $this->open($key, $now);
 
-        if ($window !== null && $window['used'] >= $limit) {
-            return new RateLimitResult(false, $window['used'], $this->resetIn($window['closesAt'], $now));
+        if ($window !== null && $window->used >= $limit) {
+            return new RateLimitResult(false, $window->used, $window->resetIn($now));
         }
 
-        $used = $window === null ? 1 : $window['used'] + 1;
-        $closesAt = $window === null || $renew
-            ? $now->add(new \DateInterval("PT{$windowSeconds}S"))
-            : $window['closesAt'];
-        $this->windows[$key] = ['used' => $used, 'closesAt' => $closesAt];
+        $resetIn = $windowSeconds;
+        if ($window === null) {
+            $window = new Window($now, $windowSeconds);
+            $this->windows[$key] = $window;
+        } elseif ($renew) {
+            $window->renew($now, $windowSeconds);
+        } else {
+            $resetIn = $window->resetIn($now);
+        }
+        $window->used++;
 
-        return new RateLimitResult(true, $used, $this->resetIn($closesAt, $now));
+        return new RateLimitResult(true, $window->used, $resetIn, fn () => $this->refund($key, $window));
     }
 
-    #[\Override]
-    public function giveBack(string $key): void
+    private function refund(string $key, Window $window): bool
     {
-        $window = $this->open($key, $this->clock->now());
-
-        if ($window !== null && $window['used'] > 0) {
-            $this->windows[$key]['used'] = $window['used'] - 1;
+        if ($this->open($key, $this->clock->now()) !== $window || $window->used === 0) {
+            return false;
         }
+
+        $window->used--;
+
+        return true;
     }
 
     #[\Override]
@@ -73,8 +87,7 @@ final class InMemoryRateLimiter implements RateLimiter
         return $this->removeExpired($this->clock->now());
     }
 
-    /** @return array{used: int, closesAt: \DateTimeImmutable}|null */
-    private function open(string $key, \DateTimeImmutable $now): ?array
+    private function open(string $key, \DateTimeImmutable $now): ?Window
     {
         if (--$this->operationsUntilPurge === 0) {
             $this->removeExpired($now);
@@ -82,7 +95,7 @@ final class InMemoryRateLimiter implements RateLimiter
 
         $window = $this->windows[$key] ?? null;
 
-        if ($window !== null && $window['closesAt'] <= $now) {
+        if ($window !== null && $window->closesAt <= $now) {
             unset($this->windows[$key]);
 
             return null;
@@ -95,7 +108,7 @@ final class InMemoryRateLimiter implements RateLimiter
     {
         $removed = 0;
         foreach ($this->windows as $key => $window) {
-            if ($window['closesAt'] <= $now) {
+            if ($window->closesAt <= $now) {
                 unset($this->windows[$key]);
                 $removed++;
             }
@@ -105,13 +118,5 @@ final class InMemoryRateLimiter implements RateLimiter
         $this->operationsUntilPurge = max(self::MIN_PURGE_INTERVAL, count($this->windows));
 
         return $removed;
-    }
-
-    private function resetIn(\DateTimeImmutable $closesAt, \DateTimeImmutable $now): int
-    {
-        // On 32-bit PHP the expiry can be past 2038 even when the remaining duration fits in an int.
-        $seconds = (int) ($closesAt->format('U') - $now->format('U'));
-
-        return $seconds + ($closesAt->format('u') > $now->format('u') ? 1 : 0);
     }
 }

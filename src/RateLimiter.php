@@ -18,19 +18,12 @@ interface RateLimiter
      * The window opens with its first hit and closes `$windowSeconds` later. With `$renew`, every accepted
      * hit moves the close to `$windowSeconds` from now. The count resets when the entire window expires.
      * A new limit applies to the existing count. A new duration only applies when opening or extending a window.
+     * Keep the returned result to give back this hit if the work turns out to be free.
      *
      * @throws \InvalidArgumentException when the limit or window is outside 1..2_147_483_647
      * @throws RateLimiterException when the store fails
      */
     public function take(string $key, int $limit, int $windowSeconds, bool $renew = false): RateLimitResult;
-
-    /**
-     * Return one hit to the key's open window. The count never goes below zero, and a closed window
-     * stays closed. Duplicate refunds and refunds after expiry or clear can release another request's hit.
-     *
-     * @throws RateLimiterException when the store fails
-     */
-    public function giveBack(string $key): void;
 
     /**
      * Close the key's window, so the next take opens a new one.

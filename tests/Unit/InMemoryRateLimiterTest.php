@@ -38,6 +38,16 @@ final class InMemoryRateLimiterTest extends RateLimiterContract
         $this->assertFalse($limiter->take('k', 1, 60)->accepted);
     }
 
+    public function testClonesDoNotShareWindowsOrRefunds(): void
+    {
+        $hit = $this->limiter->take('k', 1, 60);
+        $copy = clone $this->limiter;
+
+        $this->assertTrue($hit->giveBack());
+        $this->assertFalse($copy->take('k', 1, 60)->accepted);
+        $this->assertTrue($this->limiter->take('k', 1, 60)->accepted);
+    }
+
     public function testAWindowLastsItsFullDurationIncludingFractionalSeconds(): void
     {
         $this->clock->advanceMicroseconds(900_000);
@@ -90,9 +100,9 @@ final class InMemoryRateLimiterTest extends RateLimiterContract
     public function testARefundPreservesTheOriginalFractionalExpiry(): void
     {
         $this->clock->advanceMicroseconds(900_000);
-        $this->limiter->take('k', 2, 1);
+        $hit = $this->limiter->take('k', 2, 1);
         $this->clock->advanceMicroseconds(100_000);
-        $this->limiter->giveBack('k');
+        $this->assertTrue($hit->giveBack());
 
         $result = $this->limiter->take('k', 2, 1);
         $this->assertSame(1, $result->used);
@@ -158,12 +168,16 @@ final class InMemoryRateLimiterTest extends RateLimiterContract
 
     public function testRefundingOtherKeysEventuallyPurgesExpiredWindows(): void
     {
+        $hits = [];
+        for ($i = 0; $i < 100; $i++) {
+            $hits[] = $this->limiter->take('other', 100, 60);
+        }
         $this->limiter->take('expired', 1, 1);
         $this->limiter->take('active', 1, 60);
         $this->clock->advance(1);
 
-        for ($i = 0; $i < 100; $i++) {
-            $this->limiter->giveBack('missing:' . $i);
+        foreach ($hits as $hit) {
+            $this->assertTrue($hit->giveBack());
         }
 
         $this->assertSame(0, $this->limiter->purgeExpired());
