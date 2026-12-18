@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Solo\RateLimiter;
 
 use Solo\RateLimiter\Exception\RateLimiterException;
+use Solo\RateLimiter\Internal\ProcessId;
 
 final class RateLimitResult
 {
-    private readonly int|false $ownerPid;
+    private readonly ?int $ownerPid;
 
     /**
      * @param bool $accepted whether the hit was taken
@@ -23,7 +24,7 @@ final class RateLimitResult
         private ?\Closure $refund = null,
     ) {
         // A fork copies the callback along with its unused state.
-        $this->ownerPid = $refund === null ? false : getmypid();
+        $this->ownerPid = $refund === null ? null : ProcessId::current();
     }
 
     /**
@@ -33,7 +34,7 @@ final class RateLimitResult
      */
     public function giveBack(): bool
     {
-        if (!$this->accepted || $this->refund === null || $this->ownerPid !== getmypid()) {
+        if (!$this->accepted || $this->refund === null || $this->ownerPid !== ProcessId::current()) {
             return false;
         }
 

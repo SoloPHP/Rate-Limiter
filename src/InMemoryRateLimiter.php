@@ -6,6 +6,7 @@ namespace Solo\RateLimiter;
 
 use Psr\Clock\ClockInterface;
 use Solo\RateLimiter\Internal\Arguments;
+use Solo\RateLimiter\Internal\ProcessId;
 use Solo\RateLimiter\Internal\SystemClock;
 use Solo\RateLimiter\Internal\Window;
 
@@ -40,6 +41,7 @@ final class InMemoryRateLimiter implements RateLimiter
     public function take(string $key, int $limit, int $windowSeconds, bool $renew = false): RateLimitResult
     {
         Arguments::validate($limit, $windowSeconds);
+        ProcessId::ensureAvailable();
 
         $now = $this->clock->now();
         $window = $this->open($key, $now);

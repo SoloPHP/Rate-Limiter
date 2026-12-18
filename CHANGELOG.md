@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-12-18
 
 ### Breaking changes
 
-- Move refunds from `$limiter->giveBack($key)` to `$result->giveBack(): bool`. Each accepted result can release one hit in its original window. Refused, repeated, expired and cleared hits return `false`. Keep the result in the process that took the hit.
+- Move refunds from `$limiter->giveBack($key)` to `$result->giveBack(): bool`. Each accepted result can release one hit in its original window. Refunds after refusal, expiry, `clear()` or a previous refund return `false`.
+- Keep `RateLimitResult` in the process that took the hit. Results cannot be cloned and an unused refund callback prevents serialization. PHP must provide `getmypid()` or `posix_getpid()`. If neither is available, `take()` throws `RateLimiterException` before charging a hit.
 - Store a window ID alongside the Redis count. Redis 6.0+ is required for `SET KEEPTTL`. Existing integer counters upgrade on the first accepted hit. Upgrade all clients sharing a prefix together because 1.x cannot read the new format.
+
+See [Upgrading from 1.x](README.md#upgrading-from-1x) for the migration steps.
 
 ### Other changes
 

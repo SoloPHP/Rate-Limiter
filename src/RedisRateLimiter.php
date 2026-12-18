@@ -6,6 +6,7 @@ namespace Solo\RateLimiter;
 
 use Solo\RateLimiter\Exception\RateLimiterException;
 use Solo\RateLimiter\Internal\Arguments;
+use Solo\RateLimiter\Internal\ProcessId;
 use Solo\RateLimiter\Internal\RedisScripts;
 
 /**
@@ -22,6 +23,7 @@ final readonly class RedisRateLimiter implements RateLimiter
     public function take(string $key, int $limit, int $windowSeconds, bool $renew = false): RateLimitResult
     {
         Arguments::validate($limit, $windowSeconds);
+        ProcessId::ensureAvailable();
 
         $reply = $this->execute(
             'take',
